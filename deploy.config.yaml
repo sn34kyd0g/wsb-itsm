@@ -1,0 +1,19 @@
+# ai-generated: 70% - the course's example; an assistant (Claude) proposed the burn rates, steps, min_requests and timeout from my slo.md and its own gate simulation, and wrote the comments; I reviewed them
+# deploy.config.yaml - the plan and the thresholds of my release (RELEASE-SPEC.md R-07 to R-11).
+# The SLO is my Lab 3 slo.md (itsmlab.yaml: baselines: {lab3: student}); every threshold below follows from it.
+lab6_deploy:
+  slo:                                 # R-08, R-09: equal to slo.md, to 1e-9
+    window: 30d                        # lab3_slo.window
+    availability: {objective: 0.99}    # slis.availability.objective (error budget 1 %)
+    latency: {objective: 0.99, threshold_seconds: 0.4}   # slis.latency.objective and threshold_seconds (0.4 s is on my ladder)
+  gate:                                # R-09: max_burn_rate >= 1 and max_burn_rate x (1 - objective) <= 0.20
+    availability: {max_burn_rate: 5}   # a step fails when the canary's 5xx share exceeds 5 x (1 - 0.99) = 5 %
+    latency: {max_burn_rate: 10}       # ... or its share slower than 0.4 s exceeds 10 x (1 - 0.99) = 10 %
+    min_requests: 150                  # canary searches a step needs first; more than the 120 a hang may answer
+    interval: 5s                       # how often the gate reads Prometheus (the scrape interval is 5 s too)
+  steps:                               # canary weights in per cent; after the last step passes, promote
+    - {weight: 10, min_duration: 40s}  # 4 searches/s reach the canary: 150 of them take 37.5 s
+    - {weight: 50, min_duration: 20s}  # 20 searches/s: 150 in 7.5 s
+  timeout: 150s                        # my own deadline (the runner kills the script at 180 s)
+  shadow: null                         # Stretch 1: {tool: nginx, min_requests: 150}
+  flag: null                           # Stretch 2: not planned
