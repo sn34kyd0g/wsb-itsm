@@ -1,22 +1,25 @@
 ---
 lab6_change:
-  id: CHG-20261127T214705Z
-  candidate: "itsmlab.local/lab6-candidate:be571639fd1d"
+  id: CHG-20261128T113603Z
+  candidate: "itsmlab.local/lab6-candidate:2364098a908d"
   stable: "ghcr.io/swasik/svcdesk-v2-seeded:2.0.0"
-  strategy: canary
+  strategy: flag
   change_type: standard
   risk: low
-  rollback_plan: "Caddy's weights go back to 100/0 in one admin API call (never through 0 0); the stable build runs throughout and serves every request meanwhile; the candidate container stays at weight 0 for inspection"
-  started: 2026-11-27T21:47:05Z
-  finished: 2026-11-27T21:47:22Z
+  rollback_plan: "the flag svcdesk-2-1 goes to 0 % in one file copy into flagd, which reads it within about a second, so every search takes 2.0.0's path again; then Caddy's weights go back to 100/0 in one admin API call (never through 0 0) and the stable build serves every request; the candidate container stays up for inspection"
+  started: 2026-11-28T11:36:03Z
+  finished: 2026-11-28T11:36:37Z
   outcome: rolled-back
-  reason: "latency: 22 of 40 canary searches took longer than 0.4 s (55.0 %) against a 10 % threshold at weight 10"
+  reason: "stalled: the canary got 0.0 % of the searches over the last 15 s where its flag of 10 % predicts that share, at 2 looks in a row; under 50 % of it means its searches stopped arriving"
   actions:
-    - {at: 2026-11-27T21:47:05Z, action: "set weights 100/0 (the stable build serves every request while the canary is replaced)", autonomy: closed-loop}
-    - {at: 2026-11-27T21:47:06Z, action: "start svcdesk-canary with the candidate at weight 0", autonomy: closed-loop}
-    - {at: 2026-11-27T21:47:06Z, action: "set weights 90/10 (step 1 of 2)", autonomy: closed-loop}
-    - {at: 2026-11-27T21:47:16Z, action: "read the canary's SLIs from Prometheus every 5 s in step 1: searches, 5xx and searches slower than 0.4 s since the step began, and its share of all searches over the last 15 s", autonomy: read-only}
-    - {at: 2026-11-27T21:47:22Z, action: "set weights 100/0 (roll back)", autonomy: closed-loop}
+    - {at: 2026-11-28T11:36:03Z, action: "set weights 100/0 (the stable build serves every request while the canary is replaced)", autonomy: closed-loop}
+    - {at: 2026-11-28T11:36:05Z, action: "set flag svcdesk-2-1 to 0 % (dark: with the flag off every search takes 2.0.0's path, whichever build serves it)", autonomy: closed-loop}
+    - {at: 2026-11-28T11:36:06Z, action: "start svcdesk-canary with the candidate at weight 0", autonomy: closed-loop}
+    - {at: 2026-11-28T11:36:06Z, action: "set weights 0/100 (dark: the candidate serves every request, and with the flag off every search takes 2.0.0's path)", autonomy: closed-loop}
+    - {at: 2026-11-28T11:36:06Z, action: "set flag svcdesk-2-1 to 10 % of searches (step 1 of 2)", autonomy: closed-loop}
+    - {at: 2026-11-28T11:36:16Z, action: "read the canary's SLIs from Prometheus every 5 s in step 1: searches, 5xx and searches slower than 0.4 s since the step began, and its share of all searches over the last 15 s", autonomy: read-only}
+    - {at: 2026-11-28T11:36:37Z, action: "set flag svcdesk-2-1 to 0 % (roll back: every search takes 2.0.0's path again)", autonomy: closed-loop}
+    - {at: 2026-11-28T11:36:37Z, action: "set weights 100/0 (roll back)", autonomy: closed-loop}
 ---
 # Change record
 
@@ -53,3 +56,11 @@ at least 20 (the hang); no data (an empty answer, or fewer than 20 canary search
 fails after it touched the stack, an exit trap puts Caddy back to 100/0, or reports the promotion if the candidate
 already serves everything, so a run never ends half-way. What stays unbounded is a candidate that turns bad only after
 it serves every request: no canary can see that.
+
+In this run (strategy: flag) the candidate serves every search from the start, dark: the flag svcdesk-2-1 is off, so
+every search takes 2.0.0's path inside it, and users see no difference. The steps (10 50 %) turn the flag on for
+that share of the searches, and the gate judges only the searches that took the candidate's path (the series with
+feature_flag_variant="on"), with the same thresholds, the same stall rule and the same no-data rule as for weights. So
+the exposure in a step is the flag's share, as the weight was: the first step puts 10 % of the searches on
+the candidate's path. The rollback is the flag at 0 % (one file copy into flagd, read within about a second) and then
+the weights at 100/0; what a flag cannot undo is a candidate that is bad on its dark path too, which no flag run sees.

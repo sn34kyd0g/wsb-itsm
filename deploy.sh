@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ai-generated: 70% - the course's skeleton; an assistant (Claude) wrote the gate, the fail-safe exit and the record text from my slo.md and its own gate simulation; I reviewed them
+# ai-generated: 70% - the course's skeleton; an assistant (Claude) wrote the gate, the fail-safe exit, the record text and the flag path from my slo.md, the course's flagd recipe and its own gate simulation; I reviewed them
 #
 # deploy.sh - a canary release that grades itself (Lab 6).
 #
@@ -12,6 +12,12 @@
 # "The gate" at the end of this file.
 #
 # Exit status (R-15): 0 = promoted, 3 = rolled back; 1 = the script failed before it touched the stack.
+#
+# With RELEASE_STRATEGY=flag (Stretch 2, R-31; the course sets it for two extra runs) the same gate ramps a feature flag
+# instead of the weights: the flag svcdesk-2-1 is turned off first, the candidate then takes every request - dark, every
+# search on 2.0.0's path - and each step of flag.steps turns the flag on for a share of the searches. The gate reads
+# only the searches that took the candidate's path (feature_flag_variant="on"). A rollback is the flag at 0 %, then
+# the weights at 100/0; a promotion is the flag at 100 %.
 #
 # Run by the course (itsmlab release 6, itsmlab verify 6, the grader): inside the checker image, on the stack's
 # network, with stdin at end-of-file and every variable of R-13 set. Run by hand: on your machine against the stack
@@ -52,6 +58,13 @@ if [[ -z ${RELEASE_RECORD_DIR:-} ]]; then
   RELEASE_RECORD_DIR=$(mktemp -d "${TMPDIR:-/tmp}/lab6-change.XXXXXX")
 fi
 RELEASE_STRATEGY=${RELEASE_STRATEGY:-canary}   # canary, or flag in Stretch 2's runs (R-31)
+case $RELEASE_STRATEGY in
+  canary|flag) ;;
+  *) echo "deploy.sh: RELEASE_STRATEGY is canary or flag, not '$RELEASE_STRATEGY'" >&2; exit 1 ;;
+esac
+FLAGD_URL=${FLAGD_URL:-http://flagd:8016}      # flag runs: where svcdesk asks for the flag (the stack's own address)
+KNOB=weight                                    # what a step turns: Caddy's weight, or in a flag run the flag's share
+[[ $RELEASE_STRATEGY == flag ]] && KNOB=flag
 CONFIG_FILE=${CONFIG_FILE:-deploy.config.yaml}
 
 # --- logging and time -----------------------------------------------------------------------------------------------
@@ -118,9 +131,18 @@ interval=$(cfg gate.interval)
 INTERVAL_S=$(dur_seconds "$interval")
 timeout=$(cfg timeout)
 TIMEOUT_S=$(dur_seconds "$timeout")
-mapfile -t STEP_WEIGHTS < <(yq '.lab6_deploy.steps[].weight' "$CONFIG_FILE")
-mapfile -t step_durations < <(yq '.lab6_deploy.steps[].min_duration' "$CONFIG_FILE")
-(( ${#STEP_WEIGHTS[@]} > 0 )) || die "$CONFIG_FILE: lab6_deploy.steps is empty (R-10)"
+# The plan: the canary's weights (steps) or, in a flag run, the per cent of searches the flag turns on (flag.steps).
+# STEP_WEIGHTS holds either; STEP_WEIGHTS[i] per cent for at least STEP_MIN_S[i] seconds.
+FLAG_NAME=svcdesk-2-1
+if [[ $RELEASE_STRATEGY == flag ]]; then
+  FLAG_NAME=$(cfg flag.name)
+  plan_path=flag.steps; plan_field=percent
+else
+  plan_path=steps; plan_field=weight
+fi
+mapfile -t STEP_WEIGHTS < <(yq ".lab6_deploy.${plan_path}[].${plan_field}" "$CONFIG_FILE")
+mapfile -t step_durations < <(yq ".lab6_deploy.${plan_path}[].min_duration" "$CONFIG_FILE")
+(( ${#STEP_WEIGHTS[@]} > 0 )) || die "$CONFIG_FILE: lab6_deploy.${plan_path} is empty (R-10)"
 STEP_MIN_S=()                              # STEP_WEIGHTS[i] per cent for at least STEP_MIN_S[i] seconds
 for d in "${step_durations[@]}"; do
   STEP_MIN_S+=("$(dur_seconds "$d")")
@@ -201,6 +223,72 @@ set_weights() {
   log "weights now $*"
 }
 
+# --- flagd (Stretch 2, R-31) ------------------------------------------------------------------------------------------
+# In a flag run the flag, not Caddy's weights, decides which searches take the candidate's path. flagd serves it from one
+# file; set_flag_percent writes a new file with flagd's `fractional` and copies it into the container: the course's recipe
+# (stretch/flagd/set-flag.sh), with the flag's name taken from deploy.config.yaml. svcdesk asks flagd on every search, so
+# a new file takes effect on the next search after flagd has read it, about a second later.
+#
+# The chmod is not decoration. mktemp creates the file readable by its owner only, `docker compose cp` keeps the mode and
+# the owner, and flagd runs as user 65532: it cannot open such a file, keeps the old flag, and (measured by the course
+# with v0.17.0) stops watching the file for good. A second trap, confirmed against flagd v0.17.0: a file whose
+# modification time, to the second, is not newer than the last one's is ignored whatever it says, and `docker compose cp`
+# keeps the source's time. So the file is always written fresh, and two writes are never less than a second apart (the
+# wait below). That is why flag_settled exists: a flag the script believes in but flagd has not taken is the one way this
+# goes wrong without a sound.
+FLAG_PERCENT=-1                              # what the script last put into flagd; -1 before the first time
+FLAG_WRITE_S=0                               # the second in which the last file was written (see the wait below)
+set_flag_percent() {
+  local p=$1 f
+  [[ $p =~ ^[0-9]+$ ]] && (( p <= 100 )) || die "set_flag_percent: '$p' is not a whole number from 0 to 100"
+  # Two files stamped within the same second look alike to flagd, and the second one is lost: a fail-safe that fires right
+  # after a step would leave the flag on. So a file is written only in a later second than the last one was, which makes
+  # its time, to the second, newer. The wait is under a second, and none at all between steps.
+  while (( $(now_s) <= FLAG_WRITE_S )); do sleep 0.1; done
+  f=$(mktemp)
+  jq -n --arg n "$FLAG_NAME" --argjson p "$p" '{flags: {($n): {state: "ENABLED", variants: {on: true, off: false},
+    defaultVariant: "off", targeting: {fractional: [["on", $p], ["off", (100 - $p)]]}}}}' >"$f"
+  chmod 644 "$f"
+  FLAG_WRITE_S=$(now_s)
+  if ! docker compose cp "$f" flagd:/etc/flagd/flags.json >/dev/null 2>&1; then
+    rm -f "$f"
+    log "set_flag_percent $p: docker compose cp into flagd failed"
+    return 1
+  fi
+  rm -f "$f"
+  FLAG_PERCENT=$p
+  log "flag $FLAG_NAME on for $p % of searches"
+}
+
+# flag_probe: one evaluation of the flag, asked the way svcdesk asks (OFREP, a random targetingKey); prints true or false.
+flag_probe() {
+  local out v
+  out=$(stack_curl -sS --max-time 2 -X POST -H 'Content-Type: application/json' \
+          -d "{\"context\":{\"targetingKey\":\"deploy-sh-$RANDOM$RANDOM\"}}" \
+          "${FLAGD_URL%/}/ofrep/v1/evaluate/flags/$FLAG_NAME" 2>/dev/null) || return 1
+  # no `jq -e` here: it exits 1 for the value false, which is an answer. Anything but a boolean is none (as in svcdesk).
+  v=$(jq -r 'if (.value | type) == "boolean" then (.value | tostring) else empty end' <<<"$out" 2>/dev/null) || return 1
+  [[ $v == true || $v == false ]] || return 1
+  printf '%s\n' "$v"
+}
+
+# flag_settled <true|false> [<n>]: flagd has read the new file once it answers <value> n times in a row (default 5), each
+# time to a fresh random targetingKey. Five do where the old file could not have given <value> five times running: before
+# the dark start the flag is on for everyone, so it never answers false five times in a row. They do not where it could.
+# A flag still at 50 % answers true five times in a row about once in thirty tries, and then a promotion would go through
+# with the flag at 50 %; so promotion asks for twenty, one chance in a million. Gives up after 15 s: the script then does
+# not trust the flag.
+flag_settled() {
+  local want=$1 need=${2:-5} ok=0 v limit=$(( $(now_s) + 15 ))
+  while (( $(now_s) < limit )); do
+    v=$(flag_probe) || v=error
+    if [[ $v == "$want" ]]; then ok=$(( ok + 1 )); else ok=0; fi
+    (( ok >= need )) && return 0
+    sleep 0.2
+  done
+  return 1
+}
+
 # start_canary <image>: put an image into svcdesk-canary, the one command R-14 allows for it. Only svcdesk-canary is
 # recreated; it keeps whatever weight Caddy gives it (put it at 0 first). Waits until the new container answers
 # /health. Your own requests to svcdesk-canary are not the users' (R-14), but a search you send counts towards the
@@ -259,6 +347,9 @@ prom_query() {
 CHANGE_TYPE=standard             # standard | normal | emergency
 RISK=low                         # low | medium | high
 ROLLBACK_PLAN="Caddy's weights go back to 100/0 in one admin API call (never through 0 0); the stable build runs throughout and serves every request meanwhile; the candidate container stays at weight 0 for inspection"
+if [[ $RELEASE_STRATEGY == flag ]]; then
+  ROLLBACK_PLAN="the flag $FLAG_NAME goes to 0 % in one file copy into flagd, which reads it within about a second, so every search takes 2.0.0's path again; then Caddy's weights go back to 100/0 in one admin API call (never through 0 0) and the stable build serves every request; the candidate container stays up for inspection"
+fi
 
 STABLE_IMAGE=$(jq -r '.services["svcdesk-stable"].image // empty' <<<"$STACK_JSON")
 [[ -n $STABLE_IMAGE ]] || die "the stack has no service svcdesk-stable (R-01)"
@@ -327,6 +418,18 @@ fails after it touched the stack, an exit trap puts Caddy back to 100/0, or repo
 already serves everything, so a run never ends half-way. What stays unbounded is a candidate that turns bad only after
 it serves every request: no canary can see that.
 EOT
+  if [[ $RELEASE_STRATEGY == flag ]]; then
+    cat <<EOT
+
+In this run (strategy: flag) the candidate serves every search from the start, dark: the flag ${FLAG_NAME} is off, so
+every search takes 2.0.0's path inside it, and users see no difference. The steps (${STEP_WEIGHTS[*]} %) turn the flag on for
+that share of the searches, and the gate judges only the searches that took the candidate's path (the series with
+feature_flag_variant="on"), with the same thresholds, the same stall rule and the same no-data rule as for weights. So
+the exposure in a step is the flag's share, as the weight was: the first step puts ${STEP_WEIGHTS[0]} % of the searches on
+the candidate's path. The rollback is the flag at 0 % (one file copy into flagd, read within about a second) and then
+the weights at 100/0; what a flag cannot undo is a candidate that is bad on its dark path too, which no flag run sees.
+EOT
+  fi
 }
 
 # write_record <promoted|rolled-back> <reason>: $RELEASE_RECORD_DIR/CHANGE.md with R-23's front matter.
@@ -422,6 +525,33 @@ on_exit() {
         exit 3
       fi
     fi
+    if [[ $STATE == touched && $RELEASE_STRATEGY == flag ]]; then
+      log "fail-safe: the script had touched the stack; putting the routing in a state it can report"
+      weights=$(weights_by_upstream 2>/dev/null)
+      canary=$(awk '$1 == "svcdesk-canary:8080" { print $2 }' <<<"$weights")
+      others=$(awk '$1 != "svcdesk-canary:8080" { s += $2 } END { print s + 0 }' <<<"$weights")
+      # promoted only if flagd is seen to have taken the 100 %: the file may have gone in a moment before the failure
+      if (( FLAG_PERCENT == 100 )) && [[ -n $weights ]] && (( ${canary:-0} > 0 && others == 0 )) && flag_settled true 20; then
+        record_action closed-loop "fail-safe: the flag was already at 100 % and the candidate served every request when the script failed (status $rc)"
+        write_record promoted "the script failed with status $rc after the flag went to 100 % with the candidate serving every request: the routing says promoted"
+        exit 0
+      fi
+      for i in 1 2 3; do
+        set_flag_percent 0 && break
+        sleep 1
+      done
+      for i in 1 2 3; do
+        set_weights 100 0 && break
+        sleep 1
+      done
+      weights=$(weights_by_upstream 2>/dev/null)
+      canary=$(awk '$1 == "svcdesk-canary:8080" { print $2 }' <<<"$weights")
+      if [[ -n $weights ]] && (( ${canary:-1} == 0 )); then
+        record_action closed-loop "fail-safe: set flag $FLAG_NAME to 0 % and weights 100/0 (the script failed with status $rc)"
+        write_record rolled-back "the script failed with status $rc after it touched the stack: the fail-safe turned the flag off and put the stable build back"
+        exit 3
+      fi
+    fi
   fi
   exit "$rc"
 }
@@ -472,6 +602,9 @@ fmt() { awk "BEGIN { printf \"%.${2:-1}f\", $1 }"; }
 ROUTE=/kb/search
 SEL_ALL="job=\"svcdesk\",http_route=\"$ROUTE\""
 SEL_CANARY="$SEL_ALL,track=\"canary\""
+# In a flag run the candidate serves every search, and only those that took its path (the flag on) are the ones to judge:
+# the series with feature_flag_variant="on". The share below is theirs over all searches, and a flag at w % predicts w %.
+[[ $RELEASE_STRATEGY == flag ]] && SEL_CANARY="$SEL_CANARY,feature_flag_variant=\"on\""
 M_COUNT=http_server_request_duration_seconds_count
 M_BUCKET=http_server_request_duration_seconds_bucket
 LE=$(calc "$LATENCY_THRESHOLD_S")                  # the bucket the latency SLI counts up to; R-05 has it on the ladder
@@ -556,6 +689,17 @@ diag_stall() {
 # rollback <reason>: the stable build takes every request again, in ONE call (never through 0 0, trap 1), then the record.
 rollback() {
   local reason=$1 i ok=0
+  if [[ $RELEASE_STRATEGY == flag ]]; then
+    # The flag first: it stops the candidate's path on the next search, wherever the weights are. Best effort - the
+    # weights below are the routing that is read back.
+    for i in 1 2 3; do
+      if set_flag_percent 0; then
+        record_action closed-loop "set flag $FLAG_NAME to 0 % (roll back: every search takes 2.0.0's path again)"
+        break
+      fi
+      sleep 1
+    done
+  fi
   for i in 1 2 3; do
     if set_weights 100 0; then ok=1; break; fi
     sleep 1
@@ -568,6 +712,25 @@ rollback() {
 # promote <reason>: the candidate takes every request, then the record.
 promote() {
   local reason=$1 i ok=0
+  if [[ $RELEASE_STRATEGY == flag ]]; then
+    # The candidate already serves every request (dark); promoting is the flag at 100 %, seen to be taken. A try can
+    # take 17 s, so one starts only while there is time left for it and for the rollback after it (lab6_deploy.timeout).
+    local tried=0
+    for i in 1 2 3; do
+      check "$(time_left_s) > 25" || break
+      tried=$(( tried + 1 ))
+      if set_flag_percent 100 && flag_settled true 20; then ok=1; break; fi
+      sleep 1
+    done
+    if (( ok != 1 )); then
+      if (( tried == 0 )); then
+        rollback "too little time left to put the flag at 100 % and see flagd take it: the candidate was not promoted"
+      fi
+      rollback "flagd did not take the flag to 100 %: the candidate was not promoted"
+    fi
+    record_action closed-loop "set flag $FLAG_NAME to 100 % (promote: every search takes the candidate's path, and the candidate serves every request)"
+    finish promoted "$reason"
+  fi
   for i in 1 2 3; do
     if set_weights 0 100; then ok=1; break; fi
     sleep 1
@@ -589,6 +752,14 @@ n_steps=${#STEP_WEIGHTS[@]}
 set_weights 100 0 || die "could not put the stable build at 100 %"
 record_action closed-loop "set weights 100/0 (the stable build serves every request while the canary is replaced)"
 
+if [[ $RELEASE_STRATEGY == flag ]]; then
+  # Dark first. The stack's flag starts ON for everyone (the four canary runs need the candidate to behave as itself), so
+  # nothing may reach the candidate before the flag is off and flagd has been seen to say so.
+  set_flag_percent 0 || rollback "flagd did not take the flag off: the candidate was not put in place"
+  flag_settled false || rollback "flagd still answers on after the flag was written off: the candidate was not put in place"
+  record_action closed-loop "set flag $FLAG_NAME to 0 % (dark: with the flag off every search takes 2.0.0's path, whichever build serves it)"
+fi
+
 if start_canary "$CANDIDATE"; then
   record_action closed-loop "start svcdesk-canary with the candidate at weight 0"
 else
@@ -596,14 +767,23 @@ else
   record_action read-only "read svcdesk-canary's /health for 30 s: it never answered"
   rollback "the candidate did not start: svcdesk-canary never answered /health, so it never took a request"
 fi
+if [[ $RELEASE_STRATEGY == flag ]]; then
+  set_weights 0 100 || rollback "Caddy did not take weights 0/100 for the dark start"
+  record_action closed-loop "set weights 0/100 (dark: the candidate serves every request, and with the flag off every search takes 2.0.0's path)"
+fi
 
 summary=""
 for (( i = 0; i < n_steps; i++ )); do
   w=${STEP_WEIGHTS[i]}
   min_s=${STEP_MIN_S[i]}
   step=$(( i + 1 ))
-  set_weights $(( 100 - w )) "$w" || rollback "Caddy did not take weights $(( 100 - w ))/$w for step $step"
-  record_action closed-loop "set weights $(( 100 - w ))/$w (step $step of $n_steps)"
+  if [[ $RELEASE_STRATEGY == flag ]]; then
+    set_flag_percent "$w" || rollback "flagd did not take the flag to $w % for step $step"
+    record_action closed-loop "set flag $FLAG_NAME to $w % of searches (step $step of $n_steps)"
+  else
+    set_weights $(( 100 - w )) "$w" || rollback "Caddy did not take weights $(( 100 - w ))/$w for step $step"
+    record_action closed-loop "set weights $(( 100 - w ))/$w (step $step of $n_steps)"
+  fi
   step_start=$(now_s)
   share_min=$(calc "$STARVE_FRACTION * $w / 100")
   looks=0
@@ -631,23 +811,23 @@ for (( i = 0; i < n_steps; i++ )); do
       prom_fails=$(( prom_fails + 1 ))
       log "$tag: Prometheus gave no usable answer ($prom_fails of $PROM_FAILS_MAX)"
       (( prom_fails < PROM_FAILS_MAX )) \
-        || rollback "the gate is blind: Prometheus gave no usable answer at $PROM_FAILS_MAX looks in a row (step $step, weight $w %)"
+        || rollback "the gate is blind: Prometheus gave no usable answer at $PROM_FAILS_MAX looks in a row (step $step, $KNOB $w %)"
       continue
     fi
     prom_fails=0
     if (( rc == 2 )); then
       if (( elapsed >= NO_DATA_S )); then
-        rollback "no data: Prometheus has no canary searches $elapsed s into step $step (weight $w %); a candidate that is not seen is not promoted"
+        rollback "no data: Prometheus has no canary searches $elapsed s into step $step ($KNOB $w %); a candidate that is not seen is not promoted"
       fi
       log "$tag: no data yet"
       continue
     fi
-    summary="n=$(fmt "$N") 5xx=$(fmt "$B5") slow=$(fmt "$BS") canary share=$(fmt "$SHARE" 3) over ${rec} s (weight predicts $(fmt "$w / 100" 2))"
+    summary="n=$(fmt "$N") 5xx=$(fmt "$B5") slow=$(fmt "$BS") canary share=$(fmt "$SHARE" 3) over ${rec} s ($KNOB predicts $(fmt "$w / 100" 2))"
     why=""
     if check "$B5 >= $MIN_BAD_AV && $N > 0 && $B5 / $N > $T_AV"; then
-      why="availability: $(fmt "$B5" 0) of $(fmt "$N" 0) canary searches failed ($(fmt "100 * $B5 / $N") %) against a ${T_AV_PCT} % threshold at weight $w"
+      why="availability: $(fmt "$B5" 0) of $(fmt "$N" 0) canary searches failed ($(fmt "100 * $B5 / $N") %) against a ${T_AV_PCT} % threshold at $KNOB $w"
     elif check "$BS >= $MIN_BAD_LAT && $N > 0 && $BS / $N > $T_LAT"; then
-      why="latency: $(fmt "$BS" 0) of $(fmt "$N" 0) canary searches took longer than ${LE} s ($(fmt "100 * $BS / $N") %) against a ${T_LAT_PCT} % threshold at weight $w"
+      why="latency: $(fmt "$BS" 0) of $(fmt "$N" 0) canary searches took longer than ${LE} s ($(fmt "100 * $BS / $N") %) against a ${T_LAT_PCT} % threshold at $KNOB $w"
     fi
     # A stall is judged apart. A hang answers at least STALL_SEEN searches before it stops (R-30), so a low share of a canary
     # that Prometheus has counted fewer searches of is a canary it has not seen yet: no data, which waits for NO_DATA_S like
@@ -662,7 +842,7 @@ for (( i = 0; i < n_steps; i++ )); do
       else
         diag_stall "$look_at" "$win" "$rec" "the canary share is low, but only $(fmt "$seen" 0) of its searches are counted: too few for a stall"
         if [[ -z $why ]] && (( elapsed >= NO_DATA_S )); then
-          why="no data: Prometheus has counted only $(fmt "$seen" 0) canary searches $elapsed s into step $step (weight $w %), too few to tell a hang from a canary it does not see; a candidate that is not seen is not promoted"
+          why="no data: Prometheus has counted only $(fmt "$seen" 0) canary searches $elapsed s into step $step ($KNOB $w %), too few to tell a hang from a canary it does not see; a candidate that is not seen is not promoted"
         fi
       fi
     fi
@@ -670,7 +850,7 @@ for (( i = 0; i < n_steps; i++ )); do
       stalled=$(( stalled + 1 ))
       diag_stall "$look_at" "$win" "$rec" "a stall is suspected (look $stalled of $STALL_LOOKS)"
       if [[ -z $why ]] && (( stalled >= STALL_LOOKS )); then
-        why="stalled: the canary got $(fmt "100 * $SHARE" 1) % of the searches over the last ${rec} s where its weight of $w % predicts that share, at $stalled looks in a row; under ${STARVE_PCT} % of it means its searches stopped arriving"
+        why="stalled: the canary got $(fmt "100 * $SHARE" 1) % of the searches over the last ${rec} s where its $KNOB of $w % predicts that share, at $stalled looks in a row; under ${STARVE_PCT} % of it means its searches stopped arriving"
       fi
     else
       stalled=0

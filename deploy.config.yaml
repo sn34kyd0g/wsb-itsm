@@ -16,4 +16,8 @@ lab6_deploy:
     - {weight: 50, min_duration: 20s}  # 20 searches/s: 150 in 7.5 s
   timeout: 150s                        # my own deadline (the runner kills the script at 180 s)
   shadow: null                         # Stretch 1: {tool: nginx, min_requests: 150}
-  flag: null                           # Stretch 2: not planned
+  flag:                                # Stretch 2 (R-31): the same plan, the flag instead of the weights
+    name: svcdesk-2-1
+    steps:                             # per cent of searches that take the candidate's path
+      - {percent: 10, min_duration: 40s}   # 4 searches/s: 150 of them take 37.5 s, as with the weight
+      - {percent: 50, min_duration: 20s}   # 20 searches/s: 150 in 7.5 s

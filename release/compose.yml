@@ -1,4 +1,4 @@
-# ai-generated: 5% - the course's template; an assistant (Claude) typed the two changed lines: my login and my Lab 3 ladder from src/svcdesk/metrics.py
+# ai-generated: 5% - the course's template and its flagd recipe (stretch/flagd/compose-flagd.yml); an assistant (Claude) typed my login, my Lab 3 ladder from src/svcdesk/metrics.py, and merged the recipe's flagd service, flag file and SVCDESK_V2_FLAGS_URL in
 # The Lab 6 release stack (RELEASE-SPEC.md R-01 to R-06). Copy it to release/compose.yml in your repository and
 # change the two lines marked "yours": your login and your Lab 3 ladder.
 #
@@ -17,11 +17,17 @@
 # R-01: no bind mounts (configuration is inline, under configs:), and every published port takes its host port from
 # a variable with a default. R-03: the two svcdesk services differ in `image` only - both come from x-svcdesk
 # below, so anything you add there reaches both. Never set SVCDESK_V2_SEED.
+#
+# Stretch 2 (R-31): flagd serves the flag svcdesk-2-1 from the inline file `flags` under configs:. The flag starts ON for
+# everyone, because the four Core runs are canary runs and a candidate whose flag is off behaves as 2.0.0; a flag run of
+# deploy.sh turns it off first and changes it with `docker compose cp`. SVCDESK_V2_FLAGS_URL is in x-svcdesk, so both
+# svcdesk services have it and R-03 still holds.
 name: svcdesk-release
 
 x-svcdesk: &svcdesk
   environment:
     KB_INDEX_URL: http://kb-index:8080
+    SVCDESK_V2_FLAGS_URL: http://flagd:8016          # Stretch 2: OFREP on flagd's port 8016
     # My Lab 3 ladder (src/svcdesk/metrics.py BUCKETS), which contains my baseline's latency threshold, 0.4 s (R-05).
     SVCDESK_BUCKETS: "0.02,0.03,0.04,0.05,0.06,0.08,0.1,0.15,0.2,0.225,0.25,0.275,0.3,0.325,0.35,0.375,0.4,0.5,0.75,1.0,2.5,5.0"
   depends_on:
@@ -51,6 +57,13 @@ services:
     image: ghcr.io/swasik/seeded-toxic:2026
     environment:
       SEEDED_TOXIC_LOGIN: sn34kyd0g                   # my GitHub login, as in Lab 3 (lower case)
+
+  flagd:                                             # Stretch 2; no healthcheck: the image has no shell
+    image: ghcr.io/open-feature/flagd:v0.17.0
+    command: ["start", "--uri", "file:/etc/flagd/flags.json"]      # OFREP on 8016
+    configs:
+      - source: flags
+        target: /etc/flagd/flags.json
 
   prometheus:
     image: prom/prometheus:v3.15.0
@@ -89,3 +102,18 @@ configs:
               labels: {track: stable}
             - targets: ["svcdesk-canary:8080"]
               labels: {track: canary}
+  # Stretch 2: the flag file, as the course's recipe has it (it starts ON for everyone). `fractional` puts each evaluation in a
+  # bucket by its targetingKey, which svcdesk draws at random per search, so ["on", 10] turns the flag on for about 10 % of
+  # searches; the two numbers add up to 100. deploy.sh changes this file at run time with `docker compose cp`.
+  flags:
+    content: |
+      {
+        "flags": {
+          "svcdesk-2-1": {
+            "state": "ENABLED",
+            "variants": {"on": true, "off": false},
+            "defaultVariant": "off",
+            "targeting": {"fractional": [["on", 100], ["off", 0]]}
+          }
+        }
+      }

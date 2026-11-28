@@ -1,22 +1,22 @@
 ---
 lab6_change:
-  id: CHG-20261127T214336Z
-  candidate: "itsmlab.local/lab6-candidate:8e88ebb3a79a"
+  id: CHG-20261128T113336Z
+  candidate: "itsmlab.local/lab6-candidate:8f5b228fe59c"
   stable: "ghcr.io/swasik/svcdesk-v2-seeded:2.0.0"
   strategy: canary
   change_type: standard
   risk: low
   rollback_plan: "Caddy's weights go back to 100/0 in one admin API call (never through 0 0); the stable build runs throughout and serves every request meanwhile; the candidate container stays at weight 0 for inspection"
-  started: 2026-11-27T21:43:36Z
-  finished: 2026-11-27T21:44:09Z
+  started: 2026-11-28T11:33:36Z
+  finished: 2026-11-28T11:33:57Z
   outcome: rolled-back
-  reason: "stalled: the canary got 0.0 % of the searches over the last 15 s where its weight of 10 % predicts that share, at 2 looks in a row; under 50 % of it means its searches stopped arriving"
+  reason: "latency: 20 of 55 canary searches took longer than 0.4 s (35.9 %) against a 10 % threshold at weight 10"
   actions:
-    - {at: 2026-11-27T21:43:37Z, action: "set weights 100/0 (the stable build serves every request while the canary is replaced)", autonomy: closed-loop}
-    - {at: 2026-11-27T21:43:38Z, action: "start svcdesk-canary with the candidate at weight 0", autonomy: closed-loop}
-    - {at: 2026-11-27T21:43:38Z, action: "set weights 90/10 (step 1 of 2)", autonomy: closed-loop}
-    - {at: 2026-11-27T21:43:48Z, action: "read the canary's SLIs from Prometheus every 5 s in step 1: searches, 5xx and searches slower than 0.4 s since the step began, and its share of all searches over the last 15 s", autonomy: read-only}
-    - {at: 2026-11-27T21:44:09Z, action: "set weights 100/0 (roll back)", autonomy: closed-loop}
+    - {at: 2026-11-28T11:33:36Z, action: "set weights 100/0 (the stable build serves every request while the canary is replaced)", autonomy: closed-loop}
+    - {at: 2026-11-28T11:33:37Z, action: "start svcdesk-canary with the candidate at weight 0", autonomy: closed-loop}
+    - {at: 2026-11-28T11:33:37Z, action: "set weights 90/10 (step 1 of 2)", autonomy: closed-loop}
+    - {at: 2026-11-28T11:33:47Z, action: "read the canary's SLIs from Prometheus every 5 s in step 1: searches, 5xx and searches slower than 0.4 s since the step began, and its share of all searches over the last 15 s", autonomy: read-only}
+    - {at: 2026-11-28T11:33:57Z, action: "set weights 100/0 (roll back)", autonomy: closed-loop}
 ---
 # Change record
 
