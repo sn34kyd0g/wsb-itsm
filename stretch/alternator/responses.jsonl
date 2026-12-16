@@ -1,0 +1,26 @@
+{"__type":"com.amazonaws.dynamodb.v20120810#ResourceNotFoundException","message":"Requested resource not found: Table: gh_events_by_actor not found"}
+{"TableNames":[]}
+{"TableDescription":{"TableName":"gh_events_by_actor","BillingMode":"PAY_PER_REQUEST","AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"},{"AttributeName":"sk","AttributeType":"S"}],"KeySchema":[{"AttributeName":"pk","KeyType":"HASH"},{"AttributeName":"sk","KeyType":"RANGE"}],"CreationDateTime":1797464729.331,"TableStatus":"ACTIVE","TableId":"c662b430-f9aa-11f1-a252-dc9d2c1886c4"}}
+{"TableNames":["gh_events_by_actor"]}
+{}
+{}
+{}
+{}
+{}
+{"__type":"com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException","message":"The conditional request failed"}
+{}
+{"Item":{"pk":{"S":"alice#2025-01-15#1"},"sk":{"S":"2025-01-15T15:07:45Z#1005"},"event_id":{"N":"1005"},"repo":{"S":"acme/api"},"type":{"S":"PushEvent"}}}
+{}
+{"Count":3,"ScannedCount":3,"Items":[{"pk":{"S":"alice#2025-01-15#1"},"sk":{"S":"2025-01-15T15:00:10Z#1001"},"event_id":{"N":"1001"},"repo":{"S":"acme/api"},"type":{"S":"PushEvent"}},{"pk":{"S":"alice#2025-01-15#1"},"sk":{"S":"2025-01-15T15:07:45Z#1005"},"event_id":{"N":"1005"},"repo":{"S":"acme/api"},"type":{"S":"PushEvent"}},{"pk":{"S":"alice#2025-01-15#1"},"sk":{"S":"2025-01-15T15:12:30Z#1009"},"event_id":{"N":"1009"},"repo":{"S":"acme/api"},"type":{"S":"IssuesEvent"}}]}
+{"Count":1,"ScannedCount":1,"Items":[{"sk":{"S":"2025-01-15T15:07:45Z#1005"},"repo":{"S":"acme/api"},"type":{"S":"PushEvent"}}]}
+{"Count":1,"ScannedCount":1,"LastEvaluatedKey":{"pk":{"S":"alice#2025-01-15#1"},"sk":{"S":"2025-01-15T15:12:30Z#1009"}},"Items":[{"pk":{"S":"alice#2025-01-15#1"},"sk":{"S":"2025-01-15T15:12:30Z#1009"},"event_id":{"N":"1009"},"repo":{"S":"acme/api"},"type":{"S":"IssuesEvent"}}]}
+{"Count":1,"ScannedCount":1,"LastEvaluatedKey":{"pk":{"S":"alice#2025-01-15#1"},"sk":{"S":"2025-01-15T15:07:45Z#1005"}},"Items":[{"pk":{"S":"alice#2025-01-15#1"},"sk":{"S":"2025-01-15T15:07:45Z#1005"},"event_id":{"N":"1005"},"repo":{"S":"acme/api"},"type":{"S":"PushEvent"}}]}
+{"Count":1,"ScannedCount":1,"Items":[{"pk":{"S":"alice#2025-01-15#2"},"sk":{"S":"2025-01-15T15:01:20Z#1002"},"event_id":{"N":"1002"},"repo":{"S":"acme/web"},"type":{"S":"WatchEvent"}}]}
+{"Count":0,"ScannedCount":0,"Items":[]}
+{"Attributes":{"pk":{"S":"alice#2025-01-15#1"},"sk":{"S":"2025-01-15T15:00:10Z#1001"},"event_id":{"N":"1001"},"repo":{"S":"acme/api"},"type":{"S":"PushEvent"},"hits":{"N":"1"}}}
+{"Attributes":{"pk":{"S":"alice#2025-01-15#1"},"sk":{"S":"2025-01-15T15:00:10Z#1001"},"event_id":{"N":"1001"},"hits":{"N":"2"},"repo":{"S":"acme/api"},"type":{"S":"PushEvent"}}}
+{"Attributes":{"pk":{"S":"alice#2025-01-15#2"},"sk":{"S":"2025-01-15T15:01:20Z#1002"},"event_id":{"N":"1002"},"repo":{"S":"acme/web"},"type":{"S":"WatchEvent"}}}
+{"UnprocessedItems":{}}
+{"Count":2,"ScannedCount":2,"Items":[{"pk":{"S":"bob#2025-01-15#0"},"sk":{"S":"2025-01-15T15:03:05Z#1004"},"event_id":{"N":"1004"},"repo":{"S":"acme/web"},"type":{"S":"PushEvent"}},{"pk":{"S":"bob#2025-01-15#0"},"sk":{"S":"2025-01-15T15:09:00Z#1008"},"event_id":{"N":"1008"},"repo":{"S":"acme/web"},"type":{"S":"PullRequestEvent"}}]}
+{"Count":7,"ScannedCount":7}
+{"TableDescription":{"TableName":"gh_events_by_actor","TableSizeBytes":0,"TableStatus":"DELETING","TableArn":"arn:scylla:alternator:alternator_gh_events_by_actor:scylla:table/gh_events_by_actor","TableId":"c662b430-f9aa-11f1-a252-dc9d2c1886c4","BillingModeSummary":{"LastUpdateToPayPerRequestDateTime":1797464729.331,"BillingMode":"PAY_PER_REQUEST"},"ProvisionedThroughput":{"ReadCapacityUnits":0,"WriteCapacityUnits":0,"NumberOfDecreasesToday":0},"WarmThroughput":{"ReadUnitsPerSecond":0,"WriteUnitsPerSecond":0,"Status":"DELETING"}}}
